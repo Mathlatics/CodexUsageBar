@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>OpenAI 额度同步</title><link rel="stylesheet" href="popup.css"></head>
+<body><main>
+<h1>OpenAI 额度同步</h1>
+<p>复用当前 Chromium 登录，将所选账单组织的额度同步到本机用量 App。</p>
+<div id="summary" hidden><strong id="organization"></strong><dl><dt>总额度</dt><dd id="total"></dd><dt>剩余额度</dt><dd id="remaining"></dd><dt>到期日</dt><dd id="expires"></dd></dl><p id="updated" class="small"></p></div>
+<button id="sync">同步当前组织至用量 App</button>
+<label><input type="checkbox" id="auto"> 每 30 分钟自动更新</label>
+<p class="small">自动更新需浏览器运行，可能短暂打开后台账单页。首次请手动同步并核对组织；登录失效时在浏览器重新登录。</p>
+<p id="status" role="status" aria-live="polite"></p>
+<p class="small">仅读取官方额度账单页；不会读取或复制密码、Cookie、API Key，也不上传到其他服务器。</p>
+</main><script src="popup.js"></script></body></html>

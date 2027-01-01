@@ -17,6 +17,58 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
 }
 
 do {
+    try runBrowserCreditBridgeTests()
+    try runOfficialCreditsTests()
+    try MainActor.assumeIsolated { try runCreditWebFixtureTests() }
+    try runOpenAIUsageTests()
+    let historyStart = Date(timeIntervalSince1970: 1_000_000)
+    let historyWindow = RateLimitWindow(usedPercent: 20, windowDurationMins: 300, resetsAt: 1_018_000)
+    var history = QuotaHistory()
+    history.record(bucketID: "codex", slot: "primary", window: historyWindow, at: historyStart.addingTimeInterval(600))
+    history.record(bucketID: "codex", slot: "primary", window: historyWindow, at: historyStart.addingTimeInterval(600))
+    let firstSeries = history.current(bucketID: "codex", slot: "primary", window: historyWindow)
+    try expect(firstSeries?.samples.count == 1, "duplicate snapshot must not add a point")
+    try expect(firstSeries?.startedAt == historyStart, "history starts at reset minus duration")
+    try expect(firstSeries?.samples.first?.date == historyStart.addingTimeInterval(600), "missing history must not be fabricated")
+    try expect(firstSeries?.samples.first?.remainingPercent == 80, "history records remaining quota")
+    let nextWindow = RateLimitWindow(usedPercent: 0, windowDurationMins: 300, resetsAt: 1_036_000)
+    history.record(bucketID: "codex", slot: "primary", window: nextWindow, at: historyStart.addingTimeInterval(18_100))
+    try expect(history.current(bucketID: "codex", slot: "primary", window: nextWindow)?.samples.count == 1, "new reset starts a separate curve")
+    history.record(bucketID: "codex", slot: "primary", window: historyWindow, at: historyStart.addingTimeInterval(18_100))
+    try expect(history.current(bucketID: "codex", slot: "primary", window: historyWindow)?.samples.count == 1, "expired snapshots must not extend the old cycle")
+    let restoredHistory = try JSONDecoder().decode(QuotaHistory.self, from: JSONEncoder().encode(history))
+    try expect(restoredHistory == history, "quota history survives persistence")
+
+    var forecastHistory = QuotaHistory()
+    for (seconds, used) in [(0.0, 0), (600.0, 10), (1200.0, 20)] {
+        forecastHistory.record(bucketID: "codex", slot: "primary", window: RateLimitWindow(usedPercent: used, windowDurationMins: 300, resetsAt: 1_018_000), at: historyStart.addingTimeInterval(seconds))
+    }
+    let forecastSamples = forecastHistory.current(bucketID: "codex", slot: "primary", window: historyWindow)!.samples
+    let forecastNow = historyStart.addingTimeInterval(1200)
+    let forecast = QuotaForecast(samples: forecastSamples, now: forecastNow)!
+    try expect(abs(forecast.remaining(at: forecastNow.addingTimeInterval(600)) - 70) < 0.001, "linear regression predicts known consumption rate")
+    try expect(forecast.remaining(at: forecastNow) == 80, "forecast joins current balance")
+    try expect(forecast.remaining(at: forecastNow.addingTimeInterval(10_000)) == 0, "forecast never goes below zero")
+    try expect(QuotaForecast(samples: Array(forecastSamples.prefix(1)), now: forecastNow) == nil, "a single observation cannot define a trend")
+
+    var weightedHistory = QuotaHistory()
+    let weeklyReset = Int64(historyStart.timeIntervalSince1970) + 7 * 24 * 3600
+    let weeklyWindow = RateLimitWindow(usedPercent: 20, windowDurationMins: 10080, resetsAt: weeklyReset)
+    for (hours, used) in [(0.0, 0), (8.0, 0), (16.0, 20)] {
+        weightedHistory.record(bucketID: "codex", slot: "primary",
+                               window: RateLimitWindow(usedPercent: used, windowDurationMins: 10080, resetsAt: weeklyReset),
+                               at: historyStart.addingTimeInterval(hours * 3600))
+    }
+    let weightedSamples = weightedHistory.current(bucketID: "codex", slot: "primary", window: weeklyWindow)!.samples
+    let weightedNow = historyStart.addingTimeInterval(16 * 3600)
+    let weighted = QuotaForecast(samples: weightedSamples, now: weightedNow)!
+    // Eight-hour spacing yields weights 0.25, 0.5, 1 and slope -20/13 percent/hour.
+    try expect(abs(weighted.percentPerSecond * 3600 + 20.0 / 13.0) < 0.000001, "forecast uses eight-hour exponential half-life")
+    try expect(weighted.percentPerSecond * 3600 < -1.25, "recent acceleration outweighs older flat usage")
+    try expect(weighted.remaining(at: weightedNow) == 80, "weighted forecast stays anchored to actual balance")
+    let delayed = QuotaForecast(samples: weightedSamples, now: weightedNow.addingTimeInterval(3600))!
+    try expect(abs(delayed.percentPerSecond - weighted.percentPerSecond) < 0.000001, "relative weights remain stable without new samples")
+
     let rateLimitJSON = #"""
     {
       "rateLimits": {

@@ -1,9 +1,22 @@
 import AppKit
 import CodexUsageCore
 import Foundation
+import SwiftUI
 
 @MainActor
 final class UsageStore: ObservableObject {
+    private var advancedSettingsWindow: NSWindow?
+    let apiStore = OfficialAPIStore()
+    func refreshVisiblePanel() {
+        if UserDefaults.standard.string(forKey: "callDataSource.v1") == "openai" { apiStore.refresh() }
+        else { refreshKeeper() }
+    }
+    @Published private(set) var quotaHistory = QuotaHistory()
+    @Published private(set) var quotaHistoryError: String?
+    private static var historyURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CodexUsageBar/quota-history.json")
+    }
     @Published private(set) var snapshot: UsageSnapshot?
     @Published private(set) var connectionState: CodexConnectionState = .stopped
     @Published private(set) var isRefreshing = false
@@ -56,6 +69,13 @@ final class UsageStore: ObservableObject {
     private var isActivated = false
 
     init() {
+        if FileManager.default.fileExists(atPath: Self.historyURL.path) {
+            do {
+                quotaHistory = try JSONDecoder().decode(QuotaHistory.self, from: Data(contentsOf: Self.historyURL))
+            } catch {
+                quotaHistoryError = "历史记录读取失败；本次记录暂不覆盖原文件"
+            }
+        }
         // A menu-bar scene may not create its popover until the first click. Start
         // the data source here so the title is already useful before that click.
         activate()
@@ -96,8 +116,9 @@ final class UsageStore: ObservableObject {
         self.timer = timer
     }
 
-    func refresh() {
+    func refresh(forceAPI: Bool = false) {
         refreshKeeper()
+        apiStore.refresh(force: forceAPI)
         if client == nil {
             configureClient()
         }
@@ -107,6 +128,19 @@ final class UsageStore: ObservableObject {
         }
         isRefreshing = true
         client.refresh()
+    }
+
+    func showAdvancedSettings() {
+        if advancedSettingsWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 490, height: 350), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Codex 用量设置 · 高级"
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: AdvancedConnectionSettingsView(store: self))
+            window.center()
+            advancedSettingsWindow = window
+        }
+        advancedSettingsWindow?.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     func chooseCodexExecutable() {
@@ -151,6 +185,25 @@ final class UsageStore: ObservableObject {
         refresh()
     }
 
+    private func recordQuotaHistory(_ snapshot: UsageSnapshot) {
+        let previous = quotaHistory
+        for metered in snapshot.rateLimits.orderedBuckets {
+            if let primary = metered.bucket.primary {
+                quotaHistory.record(bucketID: metered.id, slot: "primary", window: primary, at: snapshot.fetchedAt)
+            }
+            if let secondary = metered.bucket.secondary {
+                quotaHistory.record(bucketID: metered.id, slot: "secondary", window: secondary, at: snapshot.fetchedAt)
+            }
+        }
+        guard quotaHistory != previous, quotaHistoryError == nil else { return }
+        do {
+            try FileManager.default.createDirectory(at: Self.historyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(quotaHistory).write(to: Self.historyURL, options: .atomic)
+        } catch {
+            quotaHistoryError = "历史记录未能保存，当前曲线仍可查看"
+        }
+    }
+
     private func configureClient() {
         let preferredPath = UserDefaults.standard.string(forKey: Self.preferredPathKey)
         guard let executableURL = CodexExecutableLocator.locate(preferredPath: preferredPath) else {
@@ -163,6 +216,7 @@ final class UsageStore: ObservableObject {
         let client = CodexAppServerClient(executableURL: executableURL)
         client.onSnapshot = { [weak self, weak client] snapshot in
             guard let self, let client, self.client === client else { return }
+            self.recordQuotaHistory(snapshot)
             self.snapshot = snapshot
             self.isRefreshing = false
             self.errorMessage = nil

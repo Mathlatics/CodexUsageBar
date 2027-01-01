@@ -10,6 +10,12 @@ struct CodexUsageBarApp: App {
         Settings {
             EmptyView()
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { appDelegate.openAdvancedSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
@@ -21,6 +27,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private var storeObserver: AnyCancellable?
+    private var inspectionWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let hostingController = NSHostingController(
@@ -30,7 +37,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                     return (screen?.visibleFrame.height ?? 760) - 40
                 },
                 onHeightChange: { [weak self] height in
-                    self?.popover.contentSize = NSSize(width: 380, height: height)
+                    self?.resizePopover(to: height)
                 }
             ).environmentObject(store)
         )
@@ -56,13 +63,63 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                 self?.updateStatusButton()
             }
         }
+        if CommandLine.arguments.contains("--api-demo") {
+            store.apiStore.showDemo()
+            store.apiStore.showDetails()
+        } else if CommandLine.arguments.contains("--api-settings") {
+            store.apiStore.showSettings()
+        }
+        if CommandLine.arguments.contains("--show-panel") {
+            // Host the exact popover view in a stable window for visual inspection.
+            // Normal launches still use only the transient menu-bar popover.
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Codex 用量面板"
+            window.isReleasedWhenClosed = false
+            inspectionWindow = window
+            window.contentViewController = NSHostingController(rootView: UsagePopoverView(onHeightChange: { [weak self] height in
+                guard let window = self?.inspectionWindow else { return }
+                let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+                window.setContentSize(NSSize(width: 380, height: height))
+                window.setFrameTopLeftPoint(topLeft)
+            }).environmentObject(store))
+            window.center(); window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func openAdvancedSettings() { store.showAdvancedSettings() }
+
+    private func resizePopover(to height: CGFloat) {
+        let size = NSSize(width: 380, height: height)
+        guard popover.contentSize != size else { return }
+        let window = popover.isShown ? popover.contentViewController?.view.window : nil
+        let topLeft = window.map { NSPoint(x: $0.frame.minX, y: $0.frame.maxY) }
+        // Resize immediately at the existing menu-bar anchor. Native popover
+        // animation otherwise competes with SwiftUI's measured-height update.
+        let animates = popover.animates
+        popover.animates = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            popover.contentSize = size
+            window?.contentView?.layoutSubtreeIfNeeded()
+            if let window, let topLeft {
+                window.setFrameTopLeftPoint(topLeft)
+            }
+        }
+        popover.animates = animates
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !popover.isShown, let button = statusItem?.button { togglePopover(button) }
+        return true
     }
 
     @objc private func togglePopover(_ sender: NSStatusBarButton) {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            store.refreshKeeper()
+            store.refreshVisiblePanel()
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             keepStatusButtonHighlighted(sender)
         }

@@ -21,6 +21,11 @@ let package = Package(
             path: "Sources/CodexUsageBar"
         ),
         .executableTarget(
+            name: "CodexCreditsBridge",
+            dependencies: ["CodexUsageCore"],
+            path: "Sources/CodexCreditsBridge"
+        ),
+        .executableTarget(
             name: "CodexUsageCoreSelfTest",
             dependencies: ["CodexUsageCore"],
             path: "Tests/CodexUsageCoreSelfTest"

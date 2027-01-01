@@ -15,6 +15,7 @@ BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c release --show-bin-path)"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/CodexUsageBar" "$APP_DIR/Contents/MacOS/CodexUsageBar"
+cp "$BIN_DIR/CodexCreditsBridge" "$APP_DIR/Contents/MacOS/CodexCreditsBridge"
 cp "$ROOT_DIR/Support/Info.plist" "$APP_DIR/Contents/Info.plist"
 sips -s format png -z 72 72 "$ROOT_DIR/Support/CodexMenuBarIcon.svg" \
     --out "$APP_DIR/Contents/Resources/CodexMenuBarIcon.png" >/dev/null

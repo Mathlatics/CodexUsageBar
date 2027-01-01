@@ -1,10 +1,10 @@
 import SwiftUI
+import AppKit
 import CodexUsageCore
 
 struct KeeperPanel: View {
     @EnvironmentObject private var store: UsageStore
     @State var customizing = false
-    @State var choosingFields = false
     @State var filteringModels = false
     private var preferences: KeeperPreferences { store.keeperPreferences }
     private var matchingSnapshot: KeeperSnapshot? {
@@ -17,48 +17,29 @@ struct KeeperPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("CPA Keeper", systemImage: "server.rack")
-                    .font(.subheadline.weight(.semibold))
-                if store.isKeeperRefreshing { ProgressView().controlSize(.mini) }
-                Spacer()
-                Button { customizing.toggle(); if customizing { choosingFields = false } } label: {
+            CallPanelHeader(currentSource: "keeper", refreshing: store.isKeeperRefreshing) {
+                Button { customizing.toggle() } label: {
                     Image(systemName: "slider.horizontal.3")
                 }
                 .buttonStyle(.borderless)
                 .help("定制显示：布局、顺序与内容")
                 .accessibilityLabel("定制 Keeper 显示")
-                Link("详情 ↗", destination: URL(string: "http://127.0.0.1:8080/")!)
-                    .font(.caption)
+                CallDetailsButton { NSWorkspace.shared.open(URL(string: "http://127.0.0.1:8080/")!) }
             }
-            if customizing { customization }
-            HStack {
-                Button { filteringModels.toggle() } label: {
-                    Label(preferences.selectedModels.map { "模型筛选 · \($0.count) 项" } ?? "全部模型", systemImage: "line.3.horizontal.decrease.circle")
-                }.buttonStyle(.borderless)
-                Spacer()
-                if preferences.selectedModels != nil {
-                    Button("清除筛选") { store.keeperPreferences.selectedModels = nil }.buttonStyle(.borderless)
-                }
-            }.font(.caption2)
-            if filteringModels { modelFilter }
+            if customizing {
+                customization
+                if preferences.recentCount == 0 { modelHeader }
+            }
 
+            if preferences.recentFirst {
+                recentCalls(matchingSnapshot)
+                if let snapshot = matchingSnapshot { metrics(snapshot) }
+            } else {
+                if let snapshot = matchingSnapshot { metrics(snapshot) }
+                recentCalls(matchingSnapshot)
+            }
             if let snapshot = matchingSnapshot {
-                HStack {
-                    Text(snapshot.period.title)
-                    Spacer()
-                    Text("更新 \(snapshot.fetchedAt.formatted(date: .omitted, time: .shortened))")
-                }
-                .font(.caption2).foregroundStyle(.secondary)
-                if preferences.recentFirst {
-                    recentCalls(snapshot)
-                    metrics(snapshot)
-                } else {
-                    metrics(snapshot)
-                    recentCalls(snapshot)
-                }
-                Text("\(snapshot.period == .today ? "本机日期" : "滚动时段") · 失败 \(snapshot.failureCount) 次")
-                    .font(.caption2).foregroundStyle(.secondary)
+                CallUpdatedRow(updated: snapshot.fetchedAt, note: "\(snapshot.period == .today ? "本机日期" : "滚动时段") · 失败 \(snapshot.failureCount) 次")
             } else if store.keeperError == nil {
                 Text("正在读取调用记录…").font(.caption).foregroundStyle(.secondary)
             }
@@ -67,81 +48,26 @@ struct KeeperPanel: View {
                     .font(.caption2).foregroundStyle(.orange)
             }
         }
-        .padding(9)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+        .modifier(CallPanelSurface())
     }
 
     @ViewBuilder private func metrics(_ snapshot: KeeperSnapshot) -> some View {
         let visible = preferences.metricOrder.filter { preferences.metrics.contains($0) }
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: preferences.resolvedCardColumns), spacing: 4) {
-            ForEach(visible) { metric in
-                MetricTile(title: metric.title, value: metricValue(metric, snapshot), compact: true)
-            }
-        }
+        CallMetricGrid(values: visible.map { CallMetricValue(title: $0.title, value: metricValue($0, snapshot)) }, columns: preferences.resolvedCardColumns)
     }
 
-    @ViewBuilder private func recentCalls(_ snapshot: KeeperSnapshot) -> some View {
+    @ViewBuilder private func recentCalls(_ snapshot: KeeperSnapshot?) -> some View {
         if preferences.recentCount > 0 {
-            HStack {
-                Text("最近调用 · 所选时段").foregroundStyle(.secondary)
-                Spacer()
-                Button { choosingFields.toggle(); if choosingFields { customizing = false } } label: {
-                    Label("显示字段", systemImage: "list.bullet.rectangle")
-                }
-                .buttonStyle(.borderless)
-            }.font(.caption2)
-            if choosingFields {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Button("简洁") { store.keeperPreferences.fields = [.model, .latency, .time] }
-                        Button("性能") { store.keeperPreferences.fields = [.model, .latency, .ttft, .effort, .tier] }
-                        Button("Token 明细") { store.keeperPreferences.fields = [.model, .inputTokens, .outputTokens, .cachedTokens, .reasoningTokens, .tokens] }
-                    }.buttonStyle(.bordered)
-                    fieldChoices
-                    HStack {
-                        Text("超过 4 项自动分行 · 自动保存")
-                            .font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("完成") { choosingFields = false }
-                    }
-                }
-                .font(.caption).toggleStyle(.checkbox)
-                .padding(8)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if snapshot.recent.isEmpty {
-                Text("此时段暂无调用").font(.caption).foregroundStyle(.secondary)
+            if preferences.fields.count > 4 || !preferences.fields.contains(.model) {
+                HStack { modelHeader; Spacer() }
             }
             let fields = preferences.fieldOrder.filter { preferences.fields.contains($0) }
             if fields.count <= 4 {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 5) {
-                        Color.clear.frame(width: 14, height: 1)
-                        ForEach(fields) { field in
-                            Text(field.title)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(width: columnWidth(field, fields), alignment: .leading)
-                        }
-                    }
-                    Divider()
-                    ForEach(snapshot.recent) { call in
-                        HStack(spacing: 5) {
-                            callStatus(call).frame(width: 14)
-                            ForEach(fields) { field in
-                                Text(tableValue(field, call))
-                                    .lineLimit(1).truncationMode(.middle)
-                                    .frame(width: columnWidth(field, fields), alignment: .leading)
-                                    .help("\(field.title)：\(fieldValue(field, call))")
-                            }
-                        }
-                        .font(.caption).monospacedDigit()
-                    }
-                }
+                CallDataTable(columns: fields.map { CallTableColumn(title: $0.title, width: columnWidth($0, fields)) }, rows: (snapshot?.recent ?? []).map { call in
+                    CallTableRow(id: String(call.id), cells: fields.map { CallTableCell(text: tableValue($0, call), help: "\($0.title)：\(fieldValue($0, call))") }, failed: call.failed)
+                }, showsStatus: true, modelHeader: AnyView(modelHeader))
             } else {
-                ForEach(snapshot.recent) { call in
+                ForEach(snapshot?.recent ?? []) { call in
                     HStack(alignment: .top, spacing: 6) {
                         callStatus(call)
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 4) {
@@ -193,6 +119,9 @@ struct KeeperPanel: View {
 
     private var customization: some View {
         VStack(alignment: .leading, spacing: 9) {
+            Picker("日期范围", selection: $store.keeperPreferences.period) {
+                ForEach(KeeperPeriod.allCases) { period in Text(period.title).tag(period) }
+            }
             Text("布局与顺序").font(.caption.weight(.semibold))
             Picker("卡片列数", selection: Binding<Int>(get: {
                 preferences.resolvedCardColumns
@@ -222,12 +151,12 @@ struct KeeperPanel: View {
                 }
             }
             Divider()
-            Text("调用字段 · 勾选显示，箭头调整顺序").foregroundStyle(.secondary)
-            fieldChoices
+            CallFieldsPicker(presets: [
+                CallFieldPreset(title: "简洁", apply: { store.keeperPreferences.fields = [.model, .latency, .time] }),
+                CallFieldPreset(title: "性能", apply: { store.keeperPreferences.fields = [.model, .latency, .ttft, .effort, .tier] }),
+                CallFieldPreset(title: "Token 明细", apply: { store.keeperPreferences.fields = [.model, .inputTokens, .outputTokens, .cachedTokens, .reasoningTokens, .tokens] })
+            ], count: preferences.fieldOrder.count, done: {}, showsDone: false) { fieldChoices }
             Divider()
-            Picker("统计时段", selection: $store.keeperPreferences.period) {
-                ForEach(KeeperPeriod.allCases) { period in Text(period.title).tag(period) }
-            }
             Picker("最近调用", selection: $store.keeperPreferences.recentCount) {
                 Text("隐藏").tag(0)
                 ForEach([3, 5, 10], id: \.self) { Text("\($0) 条").tag($0) }
@@ -246,45 +175,35 @@ struct KeeperPanel: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private var modelHeader: some View {
+        CallModelFilterHeader(summary: preferences.selectedModels.map { $0.isEmpty ? "未选模型" : $0.joined(separator: "、") } ?? "全部模型",
+                              filtered: preferences.selectedModels != nil, clear: { store.keeperPreferences.selectedModels = nil }, isPresented: $filteringModels) {
+            modelFilter
+        }
+    }
+
     private var modelFilter: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("同时筛选统计与最近调用").font(.caption2).foregroundStyle(.secondary)
-            let available = Array(Set((store.keeperSnapshot?.availableModels ?? []) + (preferences.selectedModels ?? []))).sorted()
-            ForEach(available, id: \.self) { model in
-                Toggle(model, isOn: Binding(get: {
-                    preferences.selectedModels?.contains(model) ?? true
-                }, set: { enabled in
-                    var selection = preferences.selectedModels ?? available
-                    selection.removeAll { $0 == model }
-                    if enabled { selection.append(model) }
-                    store.keeperPreferences.selectedModels = selection.sorted()
-                }))
-            }
-            if available.isEmpty { Text("暂无模型记录").foregroundStyle(.secondary) }
-            HStack {
-                Button("全部模型") { store.keeperPreferences.selectedModels = nil }
-                Button("全不选") { store.keeperPreferences.selectedModels = [] }
-                Spacer()
-                Button("完成") { filteringModels = false }
-            }
-        }.font(.caption).toggleStyle(.checkbox)
-        .padding(8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        let available = Array(Set((store.keeperSnapshot?.availableModels ?? []) + (preferences.selectedModels ?? []))).sorted()
+        return CallModelPicker(models: available, multiple: true, allSelected: preferences.selectedModels == nil,
+                               isSelected: { preferences.selectedModels?.contains($0) ?? true }, toggle: { model in
+            var selection = preferences.selectedModels ?? available
+            if selection.contains(model) { selection.removeAll { $0 == model } }
+            else { selection.append(model) }
+            store.keeperPreferences.selectedModels = selection.sorted()
+        }, reset: { store.keeperPreferences.selectedModels = nil }, done: { filteringModels = false }, note: "同时筛选统计与最近调用。")
     }
 
     private var fieldChoices: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 0) {
             ForEach(preferences.fieldOrder) { field in
-                HStack(spacing: 4) {
-                    Toggle(field.title, isOn: Binding(get: {
-                        store.keeperPreferences.fields.contains(field)
-                    }, set: { enabled in
-                        if enabled { store.keeperPreferences.fields.append(field) }
-                        else { store.keeperPreferences.fields.removeAll { $0 == field } }
-                    }))
-                    Spacer()
-                    reorderButtons(field, order: $store.keeperPreferences.fieldOrder)
-                }
+                CallFieldRow(title: field.title, selected: Binding(get: {
+                    store.keeperPreferences.fields.contains(field)
+                }, set: { enabled in
+                    if enabled { store.keeperPreferences.fields.append(field) }
+                    else { store.keeperPreferences.fields.removeAll { $0 == field } }
+                }), canMoveUp: preferences.fieldOrder.first != field, canMoveDown: preferences.fieldOrder.last != field,
+                             moveUp: { move(field, in: $store.keeperPreferences.fieldOrder, by: -1) },
+                             moveDown: { move(field, in: $store.keeperPreferences.fieldOrder, by: 1) })
             }
         }
     }

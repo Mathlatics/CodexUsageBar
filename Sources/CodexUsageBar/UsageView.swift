@@ -4,7 +4,7 @@ import SwiftUI
 
 struct UsagePopoverView: View {
     @EnvironmentObject private var store: UsageStore
-    @State private var settingsExpanded = false
+    @AppStorage("callDataSource.v1") private var callSource = "keeper"
     @State private var activityExpanded = false
     @State private var contentHeight: CGFloat = 420
     @State private var heightLimit: CGFloat = 720
@@ -18,11 +18,15 @@ struct UsagePopoverView: View {
             VStack(alignment: .leading, spacing: 9) {
                 header
 
+                OfficialCreditCard(store: store.apiStore.credits)
+
                 if let snapshot = store.snapshot {
-                    // Temporarily hide the Spark quota card; keep the underlying data intact.
+                    // Hide Spark and gpt-reserve quota cards; keep the underlying data intact.
                     ForEach(snapshot.rateLimits.orderedBuckets.filter { metered in
                         !metered.id.localizedCaseInsensitiveContains("spark") &&
-                        !(metered.bucket.limitName ?? "").localizedCaseInsensitiveContains("spark")
+                        !(metered.bucket.limitName ?? "").localizedCaseInsensitiveContains("spark") &&
+                        !metered.id.localizedCaseInsensitiveContains("gpt-reserve") &&
+                        !(metered.bucket.limitName ?? "").localizedCaseInsensitiveContains("gpt-reserve")
                     }) { metered in
                         RateLimitCard(metered: metered, fetchedAt: snapshot.fetchedAt)
                     }
@@ -45,7 +49,6 @@ struct UsagePopoverView: View {
                     }
                     .font(.caption)
                 }
-                settings
                 actions
             }
             .padding(12)
@@ -55,11 +58,18 @@ struct UsagePopoverView: View {
                 Color.clear.preference(key: PopoverContentHeight.self, value: geometry.size.height)
             })
         }
-        .scrollDisabled(contentHeight <= heightLimit)
-        .frame(width: 380, height: viewportHeight)
+        .scrollDisabled(contentHeight <= viewportHeight)
+        .frame(width: 380, height: viewportHeight, alignment: .top)
+        // The hosting window and measured viewport resize in separate layout passes.
+        // Fill the old bounds from the top instead of centering the new viewport.
+        .frame(maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(PopoverContentHeight.self) { height in
             guard height > 0 else { return }
-            contentHeight = ceil(height)
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                contentHeight = ceil(height)
+            }
         }
         .onChange(of: viewportHeight) { height in
             onHeightChange(height)
@@ -68,6 +78,9 @@ struct UsagePopoverView: View {
             heightLimit = max(160, availableHeight())
             onHeightChange(viewportHeight)
             store.activate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSPopover.willShowNotification)) { _ in
+            heightLimit = max(160, availableHeight())
         }
     }
 
@@ -89,21 +102,32 @@ struct UsagePopoverView: View {
 
             Spacer()
 
+            if let credits = store.snapshot?.rateLimits.primaryCodexBucket?.bucket.credits,
+               credits.unlimited || (credits.hasCredits && credits.balance != nil) {
+                Label(credits.unlimited ? "credits ∞" : "credits \(formatCreditBalance(credits.balance))",
+                      systemImage: "creditcard")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+                    .background(.quaternary.opacity(0.55), in: Capsule())
+                    .help("额外 credits：\(credits.unlimited ? "不限量" : formatCreditBalance(credits.balance))")
+            }
+
             if let resetCredits = store.snapshot?.rateLimits.rateLimitResetCredits,
                resetCredits.availableCount > 0 {
                 Label("可重置 \(resetCredits.availableCount) 次", systemImage: "arrow.counterclockwise")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.blue)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .frame(height: 24)
                     .background(.blue.opacity(0.10), in: Capsule())
                     .help("当前可用的 Codex 额度重置次数")
             }
 
-            if store.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
-            }
         }
     }
 
@@ -118,7 +142,7 @@ struct UsagePopoverView: View {
                     .foregroundStyle(.secondary)
                 Text("暂时无法读取 Codex 用量")
             }
-            Text(store.isRefreshing ? "使用现有 Codex 登录，无需 API Key" : "请查看下方错误信息或连接设置")
+            Text(store.isRefreshing ? "使用现有 Codex 登录，无需 API Key" : "请查看下方错误信息，或在高级设置中检查连接")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -133,66 +157,45 @@ struct UsagePopoverView: View {
                 .font(.caption)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
+            Button("检查连接…") { store.showAdvancedSettings() }
+                .buttonStyle(.borderless).font(.caption)
         }
         .padding(10)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private var keeperSection: some View { KeeperPanel() }
-
-    private var settings: some View {
-        DisclosureGroup(isExpanded: $settingsExpanded) {
-            VStack(alignment: .leading, spacing: 9) {
-                Text(store.codexExecutablePath)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-
-                if let userAgent = store.snapshot?.serverUserAgent {
-                    Text(userAgent)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .textSelection(.enabled)
-                }
-
-                HStack {
-                    Button("选择 Codex…") {
-                        store.chooseCodexExecutable()
-                    }
-                    Button("自动检测") {
-                        store.useAutomaticallyDetectedExecutable()
-                    }
-                }
-                .buttonStyle(.bordered)
-
-                Link(
-                    "查看官方 App Server 文档",
-                    destination: URL(string: "https://developers.openai.com/codex/app-server")!
-                )
-                .font(.caption)
-            }
-            .padding(.top, 8)
-        } label: {
-            Label("连接设置", systemImage: "gearshape")
-                .font(.caption.weight(.medium))
-        }
+    private var keeperSection: some View {
+        Group {
+            if callSource == "openai" { OfficialAPIPanel(store: store.apiStore, showCreditCard: false) }
+            else { KeeperPanel() }
+        }.onChange(of: callSource) { _ in store.refreshVisiblePanel() }
     }
 
     private var actions: some View {
         HStack {
             Button {
-                store.refresh()
+                store.refresh(forceAPI: true)
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
             .buttonStyle(.borderedProminent)
             .disabled(store.isRefreshing || store.isKeeperRefreshing)
 
-            Text("每 2 分钟自动刷新")
+
+            Text(callSource == "openai" ? "用量每 5 分钟刷新" : "每 2 分钟自动刷新")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
             Spacer()
+
+            if store.isRefreshing || store.isKeeperRefreshing {
+                ProgressView()
+                    .controlSize(.small)
+                    .help("正在刷新")
+            }
+
+            Button { store.showAdvancedSettings() } label: { Image(systemName: "gearshape") }
+                .buttonStyle(.borderless).help("设置 → 高级").accessibilityLabel("设置")
 
             Button("退出") {
                 store.quit()
@@ -211,6 +214,7 @@ struct UsagePopoverView: View {
 }
 
 private struct RateLimitCard: View {
+    @EnvironmentObject private var store: UsageStore
     let metered: MeteredRateLimit
     let fetchedAt: Date
 
@@ -227,26 +231,26 @@ private struct RateLimitCard: View {
                     }
                 }
                 Spacer()
-                if let resetDate = metered.bucket.primary?.resetDate {
-                    Label(resetDescription(resetDate), systemImage: "clock")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .help(resetDescription(resetDate))
-                }
                 if metered.bucket.rateLimitReachedType != nil {
-                    Label("已达上限", systemImage: "exclamationmark.octagon.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
+                    HStack(spacing: 3) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                        Text("已达上限")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                }
+                if let primary = metered.bucket.primary, primary.resetDate != nil {
+                    ResetTimeProgressBar(window: primary)
                 }
             }
 
             if let primary = metered.bucket.primary {
                 RateLimitWindowRow(window: primary, fetchedAt: fetchedAt, showsResetDate: false)
+                QuotaHistoryCurve(window: primary, series: store.quotaHistory.current(bucketID: metered.id, slot: "primary", window: primary))
             }
             if let secondary = metered.bucket.secondary {
                 RateLimitWindowRow(window: secondary, fetchedAt: fetchedAt)
+                QuotaHistoryCurve(window: secondary, series: store.quotaHistory.current(bucketID: metered.id, slot: "secondary", window: secondary))
             }
 
             creditNote
@@ -257,17 +261,7 @@ private struct RateLimitCard: View {
 
     @ViewBuilder
     private var creditNote: some View {
-        if let credits = metered.bucket.credits {
-            if credits.unlimited {
-                Label("额外 credits：不限量", systemImage: "infinity")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if credits.hasCredits, let balance = credits.balance {
-                Label("额外 credits：\(balance)", systemImage: "creditcard")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else if let individual = metered.bucket.individualLimit {
+        if let individual = metered.bucket.individualLimit {
             Text("个人限额剩余 \(individual.remainingPercent)%")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -277,6 +271,61 @@ private struct RateLimitCard: View {
     private var displayName: String {
         if metered.id == "codex" { return "Codex" }
         return metered.bucket.limitName ?? metered.id
+    }
+}
+
+/// Time progress is independent of how much quota has been consumed.
+private struct ResetTimeProgressBar: View {
+    let window: RateLimitWindow
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            if let resetDate = window.resetDate {
+                let duration = Double(window.windowDurationMins ?? 0) * 60
+                let elapsed = duration > 0
+                    ? min(1, max(0, 1 - resetDate.timeIntervalSince(context.date) / duration))
+                    : 0
+                let description = resetDescription(resetDate)
+                let percentage = String(format: "%.1f%%", elapsed * 100)
+                let resetTime: String = {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: "zh_CN")
+                    formatter.dateFormat = "M/d HH:mm"
+                    return formatter.string(from: resetDate)
+                }()
+                let progressLabel = duration > 0
+                    ? "\(resetTime)重置 · \(percentage)"
+                    : "\(resetTime)重置"
+                ZStack {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color.primary.opacity(0.07))
+                            Rectangle()
+                                .fill(Color.blue.opacity(0.25))
+                                .frame(width: geometry.size.width * elapsed)
+                        }
+                    }
+                    Label(progressLabel, systemImage: "clock")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 6)
+                }
+                .frame(width: 170, height: 18)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .help(duration > 0
+                      ? "当前额度周期已过去 \(percentage)；\(description)"
+                      : "\(description)；未提供周期长度")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("额度重置时间")
+                .accessibilityValue(duration > 0
+                                    ? "周期已过去 \(percentage)；\(description)"
+                                    : description)
+            }
+        }
     }
 }
 
@@ -479,6 +528,20 @@ private func resetDescription(_ date: Date) -> String {
     formatter.locale = Locale(identifier: "zh_CN")
     formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "M月d日 HH:mm"
     return "\(relativeText)重置（\(formatter.string(from: date))）"
+}
+
+private func formatCreditBalance(_ balance: String?) -> String {
+    guard let balance, let value = Decimal(string: balance, locale: Locale(identifier: "en_US_POSIX")) else {
+        return "—"
+    }
+    let formatter = NumberFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.numberStyle = .decimal
+    formatter.minimumFractionDigits = 0
+    formatter.maximumFractionDigits = 0
+    formatter.roundingMode = .floor
+    formatter.usesGroupingSeparator = false
+    return formatter.string(from: NSDecimalNumber(decimal: value)) ?? "—"
 }
 
 func formatTokenCount(_ value: Int64) -> String {
